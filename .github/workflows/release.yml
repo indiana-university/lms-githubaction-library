@@ -67,6 +67,6 @@ jobs:
           gpg-private-key: ${{ secrets.LMS_GPG_PRIVATE_KEY }}
           gpg-passphrase: MAVEN_GPG_PASSPHRASE
       - name: Release prepare/perform
-        run: mvn clean release:prepare release:perform -B
+        run: mvn clean release:prepare release:perform -B -V
         env:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.LMS_GPG_PASSPHRASE }}

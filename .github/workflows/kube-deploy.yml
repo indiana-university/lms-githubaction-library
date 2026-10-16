@@ -106,7 +106,7 @@ jobs:
         env:
           NPM_CONFIG_GLOBALCONFIG: /tmp/.npmrc
         run: |
-          mvn clean install -B -P '${{ vars.BUILD_PROFILES}},build-image,docker-push' \
+          mvn clean install -V -B -P '${{ vars.BUILD_PROFILES}},build-image,docker-push' \
             -Dspring-boot.build-image.publish=true \
             -Dspring-boot.build-image.imageName=${{ env.IMAGE_TAG }} \
             -Ddocker.publish.username=${{ secrets.LMS_REGISTRY_USERNAME }} \
