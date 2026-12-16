@@ -1,0 +1,166 @@
+# Composite action: publish AFT (Cucumber) results so the AFT dashboard can collect them.
+# github.com copy of the GHES action in iu-uits-es/lms-githubaction-library. The differences:
+# upload-artifact v4 (v3 is retired on github.com) and the notify action's path.
+# Keep the two in step otherwise.
+#
+# Most repos should call the reusable workflow .github/workflows/afts.yml, which runs the tests and
+# then this action. Use the action directly only when you run the AFTs in your own job.
+#
+# Usage (a step in the same job as the tests):
+#   - uses: indiana-university/lms-githubaction-library/publish-aft-results@v1
+#     if: always()
+#     with:
+#       report-path: target/cucumber-reports/cucumber.json
+#       environment: snd
+#       test-outcome: ${{ steps.run_tests.outcome }}                # optional
+#       notification-webhook-url: ${{ secrets.NOTIFICATION_WEBHOOK }}  # optional, omit to skip
+#       notification-title: ${{ vars.NOTIFICATION_TITLE }}
+#
+# Call it AFTER your test step, with `if: always()`, so results are published
+# even when tests fail. The job needs `checks: write` for the annotations.
+name: Publish AFT results
+description: Annotate the run with Cucumber results and upload them for the AFT dashboard.
+
+inputs:
+  report-path:
+    description: Path (or glob) to the Cucumber JSON report produced by the test run.
+    default: target/cucumber-report.json
+  environment:
+    description: Name of the environment the AFTs ran against (shown on the dashboard).
+    default: test
+  retention-days:
+    description: How long GitHub keeps the artifact. The dashboard copies results, so this only needs to cover the collector's polling gap.
+    default: "14"
+  annotate:
+    description: Set to "false" to skip the check-run annotations. The scenario counts (outputs and notification) come from the annotation step, so they are 0 when this is off.
+    default: "true"
+  test-outcome:
+    description: Outcome of the caller's test step (e.g. steps.run_tests.outcome). Anything other than "success" marks the run failed even when no scenario failed (a broken build, for example). Leave blank to judge by the scenario counts alone.
+    default: ""
+  notification-webhook-url:
+    description: Webhook to notify (via the notify action in this library). Leave blank to skip the notification.
+    default: ""
+  notification-title:
+    description: Text for the run link in the notification. Defaults to the workflow name.
+    default: ${{ github.workflow }}
+
+outputs:
+  result:
+    description: '"passed", "failed" or "error" (no report found).'
+    value: ${{ steps.summary.outputs.result }}
+  passed-scenarios:
+    description: Number of passed scenarios, across all reports.
+    value: ${{ steps.summary.outputs.passed }}
+  failed-scenarios:
+    description: Number of failed scenarios, across all reports.
+    value: ${{ steps.summary.outputs.failed }}
+  total-scenarios:
+    description: Passed + failed + undefined + pending scenarios, across all reports.
+    value: ${{ steps.summary.outputs.total }}
+
+runs:
+  using: composite
+  steps:
+    - name: Annotate run with Cucumber results
+      id: annotate
+      if: ${{ always() && inputs.annotate == 'true' }}
+      uses: deblockt/cucumber-report-annotations-action@v1.26
+      with:
+        access-token: ${{ github.token }}
+        path: ${{ inputs.report-path }}
+        name: AFT results
+        show-global-summary-report: "true"
+
+    - name: Collect report and write dashboard metadata
+      id: collect
+      if: ${{ always() }}
+      shell: bash
+      env:
+        REPORT_PATH: ${{ inputs.report-path }}
+        AFT_ENV: ${{ inputs.environment }}
+      run: |
+        out="$RUNNER_TEMP/aft-results"
+        mkdir -p "$out"
+        # Hand the real path to the upload step: in container jobs the runner.temp context can be
+        # the host path, which does not exist inside the container.
+        echo "dir=$out" >> "$GITHUB_OUTPUT"
+        # Copy every matching report (globs allowed) into one folder.
+        shopt -s globstar nullglob
+        n=0
+        for f in $REPORT_PATH; do
+          cp "$f" "$out/cucumber-$n.json"; n=$((n+1))
+        done
+        echo "report-files=$n" >> "$GITHUB_OUTPUT"
+        if [ "$n" -eq 0 ]; then
+          echo "::warning::No Cucumber report found at '$REPORT_PATH'. The dashboard will show this run as an error."
+        fi
+        # Small JSON escaper for the few string values we write.
+        esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+        cat > "$out/aft-meta.json" <<EOF
+        {
+          "schema": 1,
+          "environment": "$(esc "$AFT_ENV")",
+          "event": "$(esc "$GITHUB_EVENT_NAME")",
+          "ref": "$(esc "$GITHUB_REF_NAME")",
+          "sha": "$GITHUB_SHA",
+          "report_files": $n
+        }
+        EOF
+
+    - name: Upload results for the dashboard
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: aft-results
+        path: ${{ steps.collect.outputs.dir }}
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: warn
+
+    - name: Summarize scenario counts
+      id: summary
+      if: ${{ always() }}
+      shell: bash
+      env:
+        # deblockt names its outputs <report file basename>_<status>_scenarios, one set per report,
+        # so sum every matching key rather than depend on the file name.
+        ANNOTATE_OUTPUTS: ${{ toJSON(steps.annotate.outputs) }}
+        REPORT_FILES: ${{ steps.collect.outputs.report-files }}
+        TEST_OUTCOME: ${{ inputs.test-outcome }}
+        TITLE: ${{ inputs.notification-title }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        RUN_ID: ${{ github.run_id }}
+      run: |
+        count() {
+          printf '%s' "$ANNOTATE_OUTPUTS" \
+            | grep -oE "_$1_scenarios\"[[:space:]]*:[[:space:]]*\"?[0-9]+" \
+            | grep -oE '[0-9]+$' \
+            | awk '{ s += $1 } END { print s + 0 }'
+        }
+        passed=$(count passed); failed=$(count failed)
+        total=$(( passed + failed + $(count undefined) + $(count pending) ))
+        TITLE=${TITLE//[$'\r\n']/ }   # keep the output line intact
+        link="[$TITLE > #$RUN_ID]($RUN_URL)"
+        if [ "${REPORT_FILES:-0}" -eq 0 ]; then
+          result=error
+          message="&#x274C; $link error: no Cucumber report was found."
+        elif [ "$failed" -gt 0 ] || { [ -n "$TEST_OUTCOME" ] && [ "$TEST_OUTCOME" != "success" ]; }; then
+          result=failed
+          message="&#x274C; $link failed. $failed of $total scenarios failed."
+        else
+          result=passed
+          message="&#x2705; $link passed. $passed scenarios passed."
+        fi
+        {
+          echo "result=$result"
+          echo "passed=$passed"
+          echo "failed=$failed"
+          echo "total=$total"
+          echo "message=$message"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Send notification
+      if: ${{ always() && inputs.notification-webhook-url != '' }}
+      uses: indiana-university/lms-githubaction-library/notify@v1
+      with:
+        webhook-url: ${{ inputs.notification-webhook-url }}
+        notification-message: ${{ steps.summary.outputs.message }}

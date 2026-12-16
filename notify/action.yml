@@ -1,0 +1,12 @@
+name: 'LMS Notifier'
+description: 'Send a message via a webhook'
+inputs:
+  webhook-url:
+    description: 'Webhook url'
+    required: true
+  notification-message:
+    description: 'Message to send'
+    required: true
+runs:
+  using: 'node24'
+  main: 'dist/index.js'
