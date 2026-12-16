@@ -1,0 +1,301 @@
+# Description
+# -----------
+# Runs a tool's Automated Functional Tests (Java / Cucumber / lms-afts) against a Selenium Grid,
+# then publishes the results: check-run annotations, the `aft-results` artifact for the AFT
+# dashboard, an optional HTML report artifact, and an optional Teams notification.
+#
+# Reusable workflows can't be scheduled, so the calling workflow owns the triggers
+# (schedule / workflow_dispatch) and passes the browser and tags through. See the README.
+#
+# The tests are expected to:
+#   - read AFTS_DRIVER_MODE / AFTS_SELENIUM_GRID_URL (lms-afts does), and -Dafts.browser / -Dafts.headless
+#   - write Cucumber JSON to <report_dir>/cucumber.json (and HTML to <report_dir>/cucumber.html)
+#
+# Setup
+# -----
+# 1. Create the following secrets in the calling repository:
+#    - LMS_MAVEN_SETTINGS (Base64 encoded settings.xml file)
+#    - VAULT_APPROLE_ID / VAULT_SECRET_ID (Vault approle that can read the AFT secrets), optional
+#    - NOTIFICATION_WEBHOOK (Teams Workflows webhook), optional
+# 2. Optionally create the repository variable NOTIFICATION_TITLE and pass it as notification_title.
+# 3. The calling job must grant `checks: write` (for the annotations) and `contents: read`.
+
+name: Launch AFTs
+
+on:
+  workflow_call:
+    inputs:
+      java_version:
+        description: 'Java version to use (selects the maven:3-eclipse-temurin-<version> image)'
+        required: false
+        default: '25'
+        type: string
+      maven_args:
+        description: 'Extra Maven arguments, split on whitespace (e.g. "-P afts" or "-f afts/pom.xml")'
+        required: false
+        default: ''
+        type: string
+      report_dir:
+        description: 'Folder the Cucumber reports are written to, relative to the repository root'
+        required: false
+        default: 'target/cucumber-reports'
+        type: string
+      environment:
+        description: 'Environment the AFTs run against. Sets SPRING_PROFILES_ACTIVE and APP_ENV, and is shown on the dashboard'
+        required: false
+        default: 'snd'
+        type: string
+      browser:
+        description: 'chrome or firefox. Blank means firefox'
+        required: false
+        default: 'firefox'
+        type: string
+      tags:
+        description: 'Cucumber tags for a manual (workflow_dispatch) run: one tag, a comma-separated list (any of them), or a tag expression. Blank runs everything'
+        required: false
+        default: ''
+        type: string
+      scheduled_tags:
+        description: 'Cucumber tag expression for every other trigger (schedule, push), which has no inputs'
+        required: false
+        default: '@nightly'
+        type: string
+      selenium_version:
+        description: 'Tag of the selenium/hub and selenium/node-* images'
+        required: false
+        default: '4.54'
+        type: string
+      vault_uri:
+        description: 'Vault server the tests read their secrets from'
+        required: false
+        default: 'https://vault-test.uits.iu.edu'
+        type: string
+      http_proxy:
+        description: 'HTTP proxy for the test container and the browser nodes. Blank for none'
+        required: false
+        default: 'http://156.56.18.228:8080'
+        type: string
+      https_proxy:
+        description: 'HTTPS proxy for the test container and the browser nodes. Blank for none'
+        required: false
+        default: 'http://156.56.18.228:8443'
+        type: string
+      upload_html_report:
+        description: 'Upload cucumber.html as a "cucumber-html-report" artifact. Artifacts of a public repository can be downloaded by anyone signed in to GitHub'
+        required: false
+        default: true
+        type: boolean
+      retention_days:
+        description: 'How long GitHub keeps the artifacts'
+        required: false
+        default: 14
+        type: number
+      notification_title:
+        description: 'Text of the run link in the notification. Defaults to the calling workflow name'
+        required: false
+        default: ''
+        type: string
+      runs_on:
+        description: 'Runner label'
+        required: false
+        default: 'self-hosted'
+        type: string
+      timeout_minutes:
+        description: 'Job timeout'
+        required: false
+        default: 90
+        type: number
+    secrets:
+      LMS_MAVEN_SETTINGS:
+        description: 'Base64 encoded settings.xml file for Maven'
+        required: true
+      VAULT_APPROLE_ID:
+        description: 'Vault approle role id'
+        required: false
+      VAULT_SECRET_ID:
+        description: 'Vault approle secret id'
+        required: false
+      NOTIFICATION_WEBHOOK:
+        description: 'Teams Workflows webhook. Omit to skip the notification'
+        required: false
+    outputs:
+      result:
+        description: '"passed", "failed" or "error" (no report found)'
+        value: ${{ jobs.afts.outputs.result }}
+      passed-scenarios:
+        description: 'Number of passed scenarios'
+        value: ${{ jobs.afts.outputs.passed }}
+      failed-scenarios:
+        description: 'Number of failed scenarios'
+        value: ${{ jobs.afts.outputs.failed }}
+      total-scenarios:
+        description: 'Passed + failed + undefined + pending scenarios'
+        value: ${{ jobs.afts.outputs.total }}
+
+jobs:
+  afts:
+    name: AFTs
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+      checks: write
+    outputs:
+      result: ${{ steps.publish.outputs.result }}
+      passed: ${{ steps.publish.outputs.passed-scenarios }}
+      failed: ${{ steps.publish.outputs.failed-scenarios }}
+      total: ${{ steps.publish.outputs.total-scenarios }}
+    env:
+      TZ: America/New_York
+      # Lower case: curl only reads http_proxy in lower case, and GitHub treats env names case-insensitively
+      http_proxy: ${{ inputs.http_proxy }}
+      https_proxy: ${{ inputs.https_proxy }}
+      no_proxy: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu,selenium-hub,chrome,firefox'
+    container:
+      image: maven:3-eclipse-temurin-${{ inputs.java_version }}
+
+    # No `ports:` on purpose: the job container reaches the services by name on the job's network,
+    # and publishing host ports would collide when two AFT runs share a runner host.
+    services:
+      selenium-hub:
+        image: selenium/hub:${{ inputs.selenium_version }}
+
+      chrome:
+        image: selenium/node-chromium:${{ inputs.selenium_version }}
+        env:
+          SE_EVENT_BUS_HOST: selenium-hub
+          SE_EVENT_BUS_PUBLISH_PORT: 4442
+          SE_EVENT_BUS_SUBSCRIBE_PORT: 4443
+          http_proxy: ${{ inputs.http_proxy }}
+          https_proxy: ${{ inputs.https_proxy }}
+          no_proxy: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu,selenium-hub'
+        options: --shm-size=2g
+
+      firefox:
+        image: selenium/node-firefox:${{ inputs.selenium_version }}
+        env:
+          SE_EVENT_BUS_HOST: selenium-hub
+          SE_EVENT_BUS_PUBLISH_PORT: 4442
+          SE_EVENT_BUS_SUBSCRIBE_PORT: 4443
+          http_proxy: ${{ inputs.http_proxy }}
+          https_proxy: ${{ inputs.https_proxy }}
+          no_proxy: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu,selenium-hub'
+        options: --shm-size=2g
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup jq
+        uses: dcarbone/install-jq-action@v3
+
+      - name: Resolve browser and tags
+        id: input_details
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BROWSER_INPUT: ${{ inputs.browser }}
+          TAGS_INPUT: ${{ inputs.tags }}
+          SCHEDULED_TAGS: ${{ inputs.scheduled_tags }}
+        run: |
+          case "${BROWSER_INPUT:-firefox}" in
+            chrome|firefox) browser="${BROWSER_INPUT:-firefox}" ;;
+            *) echo "::error::browser must be chrome or firefox, not '$BROWSER_INPUT'"; exit 1 ;;
+          esac
+          # Scheduled and push runs have no inputs, so they get scheduled_tags. A manual run with a blank field runs everything.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then tags="$TAGS_INPUT"; else tags="$SCHEDULED_TAGS"; fi
+          # Commas aren't valid in a Cucumber tag expression, so treat "@a, @b" as "@a or @b".
+          tags=$(printf '%s' "$tags" | sed -E 's/[[:space:]]*,[[:space:]]*/ or /g; s/^[[:space:]]+//; s/[[:space:]]+$//')
+          {
+            echo "browser=$browser"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Wait for Selenium Grid
+        shell: bash
+        run: |
+          echo "Waiting for the Selenium hub..."
+          timeout 60 bash -c 'until curl -sf http://selenium-hub:4444/status > /dev/null; do echo "Waiting..."; sleep 3; done'
+          # Nodes listen on 5555, not 4444, so ask the hub which browsers have registered rather than probing nodes directly.
+          for browser in chrome firefox; do
+            echo "Waiting for the $browser node to register with the hub..."
+            timeout 120 bash -c "until curl -sf http://selenium-hub:4444/status | jq -e --arg b $browser '[.value.nodes[] | select(.availability == \"UP\") | .slots[].stereotype.browserName] | index(\$b)' > /dev/null; do echo 'Waiting...'; sleep 3; done"
+          done
+          echo "Selenium Grid is ready!"
+
+      - name: Version Summary
+        shell: bash
+        env:
+          BROWSER_CHOICE: ${{ steps.input_details.outputs.browser }}
+          TAGS_CHOICE: ${{ steps.input_details.outputs.tags }}
+          AFT_ENV: ${{ inputs.environment }}
+        run: |
+          STATUS=$(curl -s http://selenium-hub:4444/status)
+          version() { printf '%s' "$STATUS" | jq -r --arg b "$1" '[.value.nodes[].slots[].stereotype | select(.browserName==$b) | .browserVersion] | first // "?"'; }
+          html() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+          {
+            echo '### Version Information'
+            echo '<table>'
+            echo '<tr><th>Program</th><th>Version</th></tr>'
+            echo "<tr><td>Java</td><td>$(java --version | head -n 1)</td></tr>"
+            echo "<tr><td>Maven</td><td>$(mvn --version | head -n 1)</td></tr>"
+            echo "<tr><td>Selenium Grid</td><td>$(printf '%s' "$STATUS" | jq -r '.value.nodes[0].version')</td></tr>"
+            echo "<tr><td>Chrome</td><td>$(version chrome)</td></tr>"
+            echo "<tr><td>Firefox</td><td>$(version firefox)</td></tr>"
+            echo "<tr><td>Browser</td><td>$BROWSER_CHOICE</td></tr>"
+            echo "<tr><td>Environment</td><td>$(html "$AFT_ENV")</td></tr>"
+            echo "<tr><td>Cucumber Tags</td><td>$(html "${TAGS_CHOICE:-(all)}")</td></tr>"
+            echo '</table>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create maven settings.xml
+        shell: bash
+        env:
+          LMS_MAVEN_SETTINGS: ${{ secrets.LMS_MAVEN_SETTINGS }}
+        run: |
+          mkdir -p /root/.m2
+          printf '%s' "$LMS_MAVEN_SETTINGS" | base64 -d > /root/.m2/settings.xml
+
+      - name: Run tests
+        id: run_tests
+        shell: bash
+        env:
+          SPRING_CLOUD_VAULT_URI: ${{ inputs.vault_uri }}
+          SPRING_CLOUD_VAULT_AUTHENTICATION: APPROLE
+          SPRING_CLOUD_VAULT_APPROLE_ROLEID: ${{ secrets.VAULT_APPROLE_ID }}
+          SPRING_CLOUD_VAULT_APPROLE_SECRETID: ${{ secrets.VAULT_SECRET_ID }}
+          SPRING_PROFILES_ACTIVE: ${{ inputs.environment }}
+          APP_ENV: ${{ inputs.environment }}
+          AFTS_DRIVER_MODE: remote
+          AFTS_SELENIUM_GRID_URL: http://selenium-hub:4444/wd/hub
+          MAVEN_ARGS_INPUT: ${{ inputs.maven_args }}
+          BROWSER_CHOICE: ${{ steps.input_details.outputs.browser }}
+          TAGS_CHOICE: ${{ steps.input_details.outputs.tags }}
+        # Inputs go through env vars, not ${{ }} in the script, so a typed-in value can't inject shell.
+        run: |
+          read -ra extra <<< "$MAVEN_ARGS_INPUT"
+          args=(-B -V "${extra[@]}" clean test -Dafts.browser="$BROWSER_CHOICE" -Dafts.headless=true)
+          if [ -n "$TAGS_CHOICE" ]; then
+            args+=(-Dcucumber.filter.tags="$TAGS_CHOICE")
+          fi
+          mvn "${args[@]}"
+
+      - name: Upload HTML report
+        if: ${{ always() && inputs.upload_html_report }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cucumber-html-report
+          path: ${{ inputs.report_dir }}/cucumber.html
+          retention-days: ${{ inputs.retention_days }}
+          if-no-files-found: ignore
+
+      - name: Publish AFT results
+        id: publish
+        if: ${{ always() }}
+        uses: indiana-university/lms-githubaction-library/publish-aft-results@v1
+        with:
+          report-path: ${{ inputs.report_dir }}/cucumber.json
+          environment: ${{ inputs.environment }}
+          retention-days: ${{ inputs.retention_days }}
+          test-outcome: ${{ steps.run_tests.outcome }}
+          notification-webhook-url: ${{ secrets.NOTIFICATION_WEBHOOK }}
+          notification-title: ${{ inputs.notification_title || github.workflow }}
