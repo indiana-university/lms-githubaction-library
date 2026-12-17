@@ -1,6 +1,6 @@
 # Composite action: publish AFT (Cucumber) results so the AFT dashboard can collect them.
 # github.com copy of the GHES action in iu-uits-es/lms-githubaction-library. The differences:
-# upload-artifact v4 (v3 is retired on github.com) and the notify action's path.
+# upload-artifact v7 (v3 is retired on github.com) and the notify action's path.
 # Keep the two in step otherwise.
 #
 # Most repos should call the reusable workflow .github/workflows/afts.yml, which runs the tests and
@@ -109,7 +109,7 @@ runs:
 
     - name: Upload results for the dashboard
       if: ${{ always() }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: aft-results
         path: ${{ steps.collect.outputs.dir }}

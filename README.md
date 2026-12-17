@@ -312,7 +312,7 @@ To show the tool on the AFT dashboard, add it to the dashboard's `tools.json` wi
 
 ### Publish AFT Results (action)
 
-See [publish-aft-results/action.yml](publish-aft-results/action.yml). A composite action, used as a step: the AFTs job above calls it, so only use it directly when you run the AFTs in your own job. It is the github.com copy of the action in the GHES library (the differences are `upload-artifact@v4` and the notify path), so keep the two in step.
+See [publish-aft-results/action.yml](publish-aft-results/action.yml). A composite action, used as a step: the AFTs job above calls it, so only use it directly when you run the AFTs in your own job. It is the github.com copy of the action in the GHES library (the differences are `upload-artifact@v7` and the notify path), so keep the two in step.
 
 ```yml
       - name: Publish AFT results
