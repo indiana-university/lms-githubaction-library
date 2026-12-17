@@ -71,12 +71,12 @@ on:
         default: 'https://vault-test.uits.iu.edu'
         type: string
       http_proxy:
-        description: 'HTTP proxy for the test container and the browser nodes. Blank for none'
+        description: 'HTTP proxy for the test container and the browsers (lms-afts afts.proxy.http). Blank for none'
         required: false
         default: 'http://156.56.18.228:8080'
         type: string
       https_proxy:
-        description: 'HTTPS proxy for the test container and the browser nodes. Blank for none'
+        description: 'HTTPS proxy for the test container and the browsers (lms-afts afts.proxy.https). Blank for none'
         required: false
         default: 'http://156.56.18.228:8443'
         type: string
@@ -156,6 +156,8 @@ jobs:
 
     # No `ports:` on purpose: the job container reaches the services by name on the job's network,
     # and publishing host ports would collide when two AFT runs share a runner host.
+    # The browsers get their proxy from the test run (AFTS_PROXY_* below, sent as the WebDriver proxy
+    # capability), not from http_proxy/https_proxy here, which Chrome and Firefox on a node don't reliably honor.
     services:
       selenium-hub:
         image: selenium/hub:${{ inputs.selenium_version }}
@@ -166,9 +168,6 @@ jobs:
           SE_EVENT_BUS_HOST: selenium-hub
           SE_EVENT_BUS_PUBLISH_PORT: 4442
           SE_EVENT_BUS_SUBSCRIBE_PORT: 4443
-          http_proxy: ${{ inputs.http_proxy }}
-          https_proxy: ${{ inputs.https_proxy }}
-          no_proxy: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu,selenium-hub'
         options: --shm-size=2g
 
       firefox:
@@ -177,9 +176,6 @@ jobs:
           SE_EVENT_BUS_HOST: selenium-hub
           SE_EVENT_BUS_PUBLISH_PORT: 4442
           SE_EVENT_BUS_SUBSCRIBE_PORT: 4443
-          http_proxy: ${{ inputs.http_proxy }}
-          https_proxy: ${{ inputs.https_proxy }}
-          no_proxy: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu,selenium-hub'
         options: --shm-size=2g
 
     steps:
@@ -267,6 +263,10 @@ jobs:
           APP_ENV: ${{ inputs.environment }}
           AFTS_DRIVER_MODE: remote
           AFTS_SELENIUM_GRID_URL: http://selenium-hub:4444/wd/hub
+          # The browser's proxy (lms-afts afts.proxy.*). NOPROXY, not NO_PROXY: Spring maps the latter to afts.proxy.no.proxy
+          AFTS_PROXY_HTTP: ${{ inputs.http_proxy }}
+          AFTS_PROXY_HTTPS: ${{ inputs.https_proxy }}
+          AFTS_PROXY_NOPROXY: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu'
           MAVEN_ARGS_INPUT: ${{ inputs.maven_args }}
           BROWSER_CHOICE: ${{ steps.input_details.outputs.browser }}
           TAGS_CHOICE: ${{ steps.input_details.outputs.tags }}

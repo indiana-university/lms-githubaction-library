@@ -1,6 +1,6 @@
 {
   "name": "lms-githubaction-notify",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Send a message via a webhook",
   "main": "index.js",
   "scripts": {

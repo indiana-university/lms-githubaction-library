@@ -290,7 +290,7 @@ To show the tool on the AFT dashboard, add it to the dashboard's `tools.json` wi
 | `scheduled_tags` | `false` | `"@nightly"` | Cucumber tags for every other trigger |
 | `selenium_version` | `false` | `"4.54"` | Tag of the `selenium/hub` and `selenium/node-*` images |
 | `vault_uri` | `false` | `"https://vault-test.uits.iu.edu"` | Vault server the tests read secrets from |
-| `http_proxy` / `https_proxy` | `false` | IU proxy | Proxy for the test container and browser nodes; blank for none |
+| `http_proxy` / `https_proxy` | `false` | IU proxy | Proxy for the test container and, through lms-afts `afts.proxy.*`, the browsers; blank for none |
 | `upload_html_report` | `false` | `true` | Upload `cucumber.html` as a `cucumber-html-report` artifact |
 | `retention_days` | `false` | `14` | How long GitHub keeps the artifacts |
 | `notification_title` | `false` | calling workflow name | Text of the run link in the notification |
