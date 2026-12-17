@@ -80,6 +80,14 @@ on:
         required: false
         default: 'http://156.56.18.228:8443'
         type: string
+      browser_no_proxy:
+        description: >-
+          Hosts the browsers reach directly instead of through the proxy (lms-afts afts.proxy.no-proxy). Keep it to
+          hosts inside IU's network: a broad ".iu.edu" also matches cloud-hosted names such as fonts.iu.edu
+          (CloudFront), which the runner can't reach directly, and every page then stalls until that request times out
+        required: false
+        default: 'localhost,127.0.0.1,.apps-test.iu.edu,.apps.iu.edu'
+        type: string
       upload_html_report:
         description: 'Upload cucumber.html as a "cucumber-html-report" artifact. Artifacts of a public repository can be downloaded by anyone signed in to GitHub'
         required: false
@@ -266,7 +274,7 @@ jobs:
           # The browser's proxy (lms-afts afts.proxy.*). NOPROXY, not NO_PROXY: Spring maps the latter to afts.proxy.no.proxy
           AFTS_PROXY_HTTP: ${{ inputs.http_proxy }}
           AFTS_PROXY_HTTPS: ${{ inputs.https_proxy }}
-          AFTS_PROXY_NOPROXY: 'localhost,127.0.0.1,.iu.edu,.iupui.edu,.indiana.edu'
+          AFTS_PROXY_NOPROXY: ${{ inputs.browser_no_proxy }}
           MAVEN_ARGS_INPUT: ${{ inputs.maven_args }}
           BROWSER_CHOICE: ${{ steps.input_details.outputs.browser }}
           TAGS_CHOICE: ${{ steps.input_details.outputs.tags }}
